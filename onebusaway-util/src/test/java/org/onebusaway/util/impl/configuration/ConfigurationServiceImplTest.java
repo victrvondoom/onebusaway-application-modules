@@ -18,11 +18,14 @@ package org.onebusaway.util.impl.configuration;
 import static org.junit.Assert.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.gson.JsonObject;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.LogEvent;
-import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.LoggerContext;
 import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Configuration;
+import org.apache.logging.log4j.core.config.LoggerConfig;
 import org.apache.logging.log4j.core.config.Property;
 import org.onebusaway.container.refresh.RefreshService;
 import org.onebusaway.util.rest.RestApiLibrary;
@@ -68,36 +71,92 @@ public class ConfigurationServiceImplTest {
   }
 
   @Test
-  public void testEmptyConfigurationUsesDefaultsWithoutRepeatedWarnings() {
+  public void testEmptyRemoteConfigurationUsesDefaultsAndLogsAtDebug() {
     service.setConfigurationServiceClient(new ConfigurationServiceClientFileImpl() {
       @Override
       public boolean isLocal() {
         return false;
       }
+
+      @Override
+      public List<JsonObject> getItemsForRequest(String baseObject, String... params) {
+        return Collections.emptyList();
+      }
     });
 
-    Logger logger = (Logger) LogManager.getLogger(ConfigurationServiceImpl.class);
-    Level originalLevel = logger.getLevel();
-    List<Level> events = new ArrayList<>();
+    List<LogEvent> events = captureConfigurationLogs(() -> {
+      assertTrue(service.getConfiguration().isEmpty());
+      assertEquals("fallback", service.getConfigurationValueAsString("api.first", "fallback"));
+      assertEquals("other", service.getConfigurationValueAsString("api.second", "other"));
+    });
+
+    List<String> diagnostics = new ArrayList<>();
+    for (LogEvent event : events) {
+      diagnostics.add(event.getLevel() + " " + event.getMessage().getFormattedMessage());
+    }
+    assertEquals(Arrays.asList(
+        "DEBUG Have 0 configuration parameters.",
+        "DEBUG Have 0 configuration parameters."), diagnostics);
+  }
+
+  @Test
+  public void testRemoteRefreshFailureStillLogsError() {
+    service.setConfigurationServiceClient(new ConfigurationServiceClientFileImpl() {
+      @Override
+      public boolean isLocal() {
+        return false;
+      }
+
+      @Override
+      public List<JsonObject> getItemsForRequest(String baseObject, String... params) {
+        throw new IllegalStateException("test refresh failure");
+      }
+    });
+
+    List<LogEvent> events = captureConfigurationLogs(() -> {
+      assertTrue(service.getConfiguration().isEmpty());
+    });
+
+    assertTrue("A refresh failure must still log at ERROR", events.stream().anyMatch(event ->
+        event.getLevel() == Level.ERROR
+            && event.getMessage().getFormattedMessage().contains("test refresh failure")));
+  }
+
+  private List<LogEvent> captureConfigurationLogs(Runnable action) {
+    String name = ConfigurationServiceImpl.class.getName();
+    LoggerContext context = (LoggerContext) LogManager.getContext(false);
+    Configuration configuration = context.getConfiguration();
+    // Look up the exact entry, not the effective parent logger configuration.
+    LoggerConfig original = configuration.getLoggers().get(name);
+    LoggerConfig temporary = new LoggerConfig(name, Level.DEBUG, false);
+    List<LogEvent> events = new ArrayList<>();
     AbstractAppender capture = new AbstractAppender(
-        "empty-configuration-test", null, null, true, Property.EMPTY_ARRAY) {
+        "configuration-test", null, null, true, Property.EMPTY_ARRAY) {
       @Override
       public void append(LogEvent event) {
-        events.add(event.getLevel());
+        if (name.equals(event.getLoggerName())) {
+          events.add(event.toImmutable());
+        }
       }
     };
     capture.start();
-    logger.addAppender(capture);
-    logger.setLevel(Level.WARN);
     try {
-      assertEquals("fallback", service.getConfigurationValueAsString("api.first", "fallback"));
-      assertEquals("other", service.getConfigurationValueAsString("api.second", "other"));
-      assertTrue("Default lookups should not emit warnings: " + events, events.isEmpty());
+      if (original != null) {
+        configuration.removeLogger(name);
+      }
+      temporary.addAppender(capture, Level.DEBUG, null);
+      configuration.addLogger(name, temporary);
+      context.updateLoggers();
+      action.run();
     } finally {
-      logger.removeAppender(capture);
-      logger.setLevel(originalLevel);
+      configuration.removeLogger(name);
+      if (original != null) {
+        configuration.addLogger(name, original);
+      }
+      context.updateLoggers();
       capture.stop();
     }
+    return events;
   }
 
   @Test
