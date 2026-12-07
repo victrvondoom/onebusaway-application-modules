@@ -18,6 +18,12 @@ package org.onebusaway.util.impl.configuration;
 import static org.junit.Assert.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Property;
 import org.onebusaway.container.refresh.RefreshService;
 import org.onebusaway.util.rest.RestApiLibrary;
 import org.onebusaway.util.services.configuration.ConfigurationServiceClient;
@@ -59,6 +65,39 @@ public class ConfigurationServiceImplTest {
     client = new ConfigurationServiceClientFileImpl();
     client.setConfig(map);
     service.setConfigurationServiceClient(client);
+  }
+
+  @Test
+  public void testEmptyConfigurationUsesDefaultsWithoutRepeatedWarnings() {
+    service.setConfigurationServiceClient(new ConfigurationServiceClientFileImpl() {
+      @Override
+      public boolean isLocal() {
+        return false;
+      }
+    });
+
+    Logger logger = (Logger) LogManager.getLogger(ConfigurationServiceImpl.class);
+    Level originalLevel = logger.getLevel();
+    List<Level> events = new ArrayList<>();
+    AbstractAppender capture = new AbstractAppender(
+        "empty-configuration-test", null, null, true, Property.EMPTY_ARRAY) {
+      @Override
+      public void append(LogEvent event) {
+        events.add(event.getLevel());
+      }
+    };
+    capture.start();
+    logger.addAppender(capture);
+    logger.setLevel(Level.WARN);
+    try {
+      assertEquals("fallback", service.getConfigurationValueAsString("api.first", "fallback"));
+      assertEquals("other", service.getConfigurationValueAsString("api.second", "other"));
+      assertTrue("Default lookups should not emit warnings: " + events, events.isEmpty());
+    } finally {
+      logger.removeAppender(capture);
+      logger.setLevel(originalLevel);
+      capture.stop();
+    }
   }
 
   @Test

@@ -151,12 +151,7 @@ public class ConfigurationServiceImpl implements ConfigurationService {
 			return value;
 		}
 
-		if (_configurationKeyToValueMap.size() == 0) {
-			_log.warn("No configuration values are present!");
-		} else {
-			_log.debug("Have " + _configurationKeyToValueMap.size()
-					+ " configuration parameters.");
-		}
+		_log.debug("Have {} configuration parameters.", _configurationKeyToValueMap.size());
 
 		value = _configurationKeyToValueMap.get(configurationItemKey);
 
