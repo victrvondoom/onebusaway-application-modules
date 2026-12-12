@@ -15,6 +15,9 @@
  */
 package org.onebusaway.transit_data_federation.impl;
 
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
+
 import org.onebusaway.gtfs.model.calendar.AgencyServiceInterval;
 import org.onebusaway.gtfs.model.calendar.LocalizedServiceId;
 import org.onebusaway.gtfs.model.calendar.ServiceInterval;
@@ -61,7 +64,29 @@ public class ServiceIntervalHelper {
   }
 
   public boolean isServiceIntervalActiveInRange(LocalizedServiceId localizedServiceId, ServiceInterval activeService, AgencyServiceInterval agencyServiceInterval) {
-    ServiceInterval serviceInterval = agencyServiceInterval.getServiceInterval(localizedServiceId.getId().getAgencyId());
-    return Math.max(activeService.getMinArrival(), serviceInterval.getMinArrival()) <= Math.min(activeService.getMaxDeparture(), serviceInterval.getMaxDeparture());
+    String serviceId = localizedServiceId.getId().getId();
+    if (!serviceId.startsWith("DYN-")) {
+      return false;
+    }
+
+    LocalDate serviceDate;
+    try {
+      serviceDate = LocalDate.parse(serviceId.substring("DYN-".length()));
+    } catch (DateTimeParseException e) {
+      return false;
+    }
+
+    // Dynamic stop times are elapsed seconds from their own service date.
+    // Compare on the same timeline so overnight trips can still overlap.
+    long tripMidnight = serviceDate.atStartOfDay(localizedServiceId.getTimeZone().toZoneId())
+        .toInstant().toEpochMilli();
+    long queryMidnight = agencyServiceInterval.getServiceDate().getAsDate().getTime();
+    String agencyId = localizedServiceId.getId().getAgencyId();
+    ServiceInterval query = agencyServiceInterval.getServiceInterval(agencyId);
+    long from = queryMidnight + query.getMinArrival() * 1000L;
+    long to = agencyServiceInterval.getTo(agencyId).getTime();
+    long firstArrival = tripMidnight + activeService.getMinArrival() * 1000L;
+    long lastDeparture = tripMidnight + activeService.getMaxDeparture() * 1000L;
+    return Math.max(firstArrival, from) <= Math.min(lastDeparture, to);
   }
 }
